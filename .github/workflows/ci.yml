@@ -1,0 +1,113 @@
+name: ci
+
+# Free on public repos: validates the IaC, builds the image, deploys it to a throwaway kind cluster
+# inside the runner, runs the smoke test, and (on main) publishes the image to ghcr.io.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KIND_VERSION: v0.29.0
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.9.8
+      - name: Terraform fmt + validate (GCP reference code, never applied here)
+        working-directory: terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+      - name: Helm lint
+        run: |
+          helm lint helm/demo-app
+          helm lint helm/demo-app -f helm/demo-app/values-prod.yaml
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh .devcontainer/post-create.sh
+      - name: Python syntax
+        run: python3 -m py_compile app/app.py scripts/cleanup_envs.py
+
+  test-in-kind:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install -m 0755 kind /usr/local/bin/kind && rm kind
+      - name: Build image
+        run: docker build -t demo-app:ci app
+      - name: Create kind cluster and load image
+        run: |
+          kind create cluster --config kind/cluster.yaml --wait 180s
+          kind load docker-image demo-app:ci --name sre-lab
+      - name: Deploy with Helm (dev and prod values)
+        run: |
+          for ENV in dev prod; do
+            kubectl create namespace "demo-${ENV}"
+            kubectl -n "demo-${ENV}" create secret generic app-api-key --from-literal=api-key="$(openssl rand -hex 16)"
+            helm install demo-app helm/demo-app -n "demo-${ENV}" -f "helm/demo-app/values-${ENV}.yaml" \
+              --set image.repository=demo-app --set image.tag=ci --wait --timeout 5m
+          done
+      - name: Smoke test
+        run: |
+          ./scripts/smoke_test.sh demo-dev
+          SMOKE_PORT=18081 ./scripts/smoke_test.sh demo-prod
+      - name: Chaos endpoints are off in prod
+        run: |
+          kubectl -n demo-prod port-forward svc/demo-app 18082:80 >/dev/null 2>&1 &
+          sleep 3
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:18082/chaos/error)" = "404"
+      - name: Self-service environment lifecycle
+        run: |
+          ./scripts/new_env.sh ci-test 1 ci
+          kubectl -n demo-ci-test rollout status deploy/demo-app --timeout=120s
+          kubectl annotate namespace demo-ci-test expires-at=2000-01-01T00:00:00Z --overwrite
+          ./scripts/cleanup_envs.py --apply
+      - name: Debug info on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -50 || true
+
+  publish:
+    needs: test-in-kind
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io with the built-in GITHUB_TOKEN, no secrets to create
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and push to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/demo-app"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -t "${IMAGE}:${GITHUB_SHA}" -t "${IMAGE}:latest" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" app
+          docker push "${IMAGE}:${GITHUB_SHA}"
+          docker push "${IMAGE}:latest"
+          echo "Published ${IMAGE}:${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
