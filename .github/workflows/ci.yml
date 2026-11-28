@@ -52,8 +52,8 @@ jobs:
           persist-credentials: false
       - name: Install kind
         run: |
-          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
-          sudo install -m 0755 kind /usr/local/bin/kind && rm kind
+          curl -fsSLo /tmp/kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
       - name: Build image
         run: docker build -t demo-app:ci app
       - name: Create kind cluster and load image
