@@ -1,0 +1,10 @@
+replicaCount: 2
+appEnv: prod
+chaosEnabled: false
+resources:
+  requests:
+    cpu: 25m
+    memory: 96Mi
+  limits:
+    cpu: 500m
+    memory: 192Mi

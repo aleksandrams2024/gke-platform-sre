@@ -1,0 +1,31 @@
+replicaCount: 1
+
+image:
+  repository: demo-app   # local image loaded into kind (scripts/up.sh); CI also publishes ghcr.io/<owner>/demo-app
+  tag: local
+  pullPolicy: IfNotPresent
+
+appEnv: dev
+chaosEnabled: false
+
+# Kubernetes Secret with key "api-key", mounted read-only at /etc/app-secret/api-key.
+# Created out-of-band by scripts/up.sh, so the value never lives in Git or in Helm values.
+secret:
+  name: app-api-key
+
+serviceAccount:
+  name: demo-app
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
+
+monitoring:
+  enabled: true   # ServiceMonitor + PrometheusRule (only rendered if the CRDs exist)
+
+networkPolicy:
+  enabled: true

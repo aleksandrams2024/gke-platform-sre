@@ -1,0 +1,3 @@
+project_id  = "my-sre-lab-123"
+github_repo = "your-user/gke-platform-sre"
+# region / zone / cluster_name / authorized_cidrs have defaults, override here if needed
